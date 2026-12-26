@@ -2,6 +2,17 @@ services:
   - type: web
     name: sport5-ai-live
     env: python
+    plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: python server.py
-    # PORT é injetada pelo Render; server.py lê os.environ['PORT']
+    healthCheckPath: /api/status
+    envVars:
+      # Token do editor-chefe: preencha o valor no painel do Render
+      # (Environment > SPORT5_TOKEN). Nunca commite o valor real.
+      # Sem ele, o servidor recusa toda escrita (fail-closed).
+      - key: SPORT5_TOKEN
+        sync: false
+      # Origens liberadas no CORS (Pages + uso local).
+      - key: SPORT5_ALLOWED_ORIGINS
+        value: https://pfeira.github.io,http://localhost:8080,http://127.0.0.1:8080,http://localhost:8000,http://127.0.0.1:8000
+      # PORT é injetada pelo Render; server.py lê os.environ['PORT'].

@@ -2326,6 +2326,21 @@ footer { background: var(--bg-surface); border-top: 1px solid var(--border-color
           </div>
         </div>
 
+        <!-- TOKEN DO EDITOR-CHEFE -->
+        <div style="background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; padding: 0.85rem;">
+          <div style="font-size: 0.8rem; font-weight: 800; color: #fff; margin-bottom: 0.4rem;">
+            🔑 Token do Editor-Chefe (obrigatório para aprovar, rejeitar e sincronizar):
+          </div>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+            <input type="password" id="sport5TokenInput" placeholder="Cole o token SPORT5_TOKEN" autocomplete="off"
+              style="flex:1; min-width:220px; padding:0.5rem; border-radius:6px; border:1px solid rgba(255,255,255,0.15); background:rgba(0,0,0,0.4); color:#fff;">
+            <button class="btn btn-sm btn-success" onclick="app.salvarTokenEditor()">Salvar token</button>
+          </div>
+          <div id="sport5TokenStatus" style="font-size:0.75rem; color:#cbd5e1; margin-top:0.4rem;">
+            O token fica guardado só neste navegador e é enviado ao servidor nas ações de escrita.
+          </div>
+        </div>
+
         <!-- AÇÕES -->
         <div style="display: flex; gap: 0.5rem; justify-content: flex-end; align-items: center;">
           <button class="btn btn-sm btn-danger" onclick="app.sincronizarFeedsAoVivo(); app.fecharModalConexao();">
@@ -2765,9 +2780,60 @@ class Sport5App {
     }
   }
 
+  // --- TOKEN DO EDITOR-CHEFE ---
+  getTokenEditor() {
+    try { return localStorage.getItem('sport5_token') || ''; } catch (e) { return ''; }
+  }
+
+  salvarTokenEditor() {
+    const input = document.getElementById('sport5TokenInput');
+    const status = document.getElementById('sport5TokenStatus');
+    const valor = input ? input.value.trim() : '';
+    if (!valor) {
+      if (status) status.textContent = '⚠️ Cole o token antes de salvar.';
+      return;
+    }
+    try { localStorage.setItem('sport5_token', valor); } catch (e) {}
+    if (input) input.value = '';
+    if (status) status.textContent = '✅ Token salvo neste navegador. Aprovação e sincronização liberadas.';
+    this.showToast('🔑 Token do editor-chefe salvo neste navegador.');
+  }
+
+  authHeaders() {
+    const token = this.getTokenEditor();
+    return token ? { 'Content-Type': 'application/json', 'X-Sport5-Token': token } : { 'Content-Type': 'application/json' };
+  }
+
+  exigirToken(acao) {
+    if (this.getTokenEditor()) return true;
+    alert(`Token do editor-chefe necessário para ${acao}.\nAbra a tela de conexão (indicador no topo), cole o token SPORT5_TOKEN e salve.`);
+    this.abrirModalConexao();
+    return false;
+  }
+
+  async enviarEscrita(rota, corpo) {
+    const res = await fetch(`${this.backendUrl}${rota}`, {
+      method: 'POST',
+      headers: this.authHeaders(),
+      body: JSON.stringify(corpo || {})
+    });
+    if (res.status === 401) {
+      let msg = 'Token ausente ou inválido.';
+      try { const d = await res.json(); if (d.message) msg = d.message; } catch (e) {}
+      this.showToast('🔒 ' + msg);
+      this.abrirModalConexao();
+      return null;
+    }
+    return res;
+  }
+
   abrirModalConexao() {
     const m = document.getElementById('modalConexao');
     if (m) m.classList.add('active');
+    const status = document.getElementById('sport5TokenStatus');
+    if (status && this.getTokenEditor()) {
+      status.textContent = '✅ Token já salvo neste navegador. Cole um novo para substituir.';
+    }
   }
 
   fecharModalConexao() {
@@ -2837,8 +2903,10 @@ class Sport5App {
   async sincronizarFeedsAoVivo() {
     this.showToast("🔴 Disparando motor de raspagem em tempo real (GE, UOL, Google News, CBTM, WTT)...");
     if (this.isOnline) {
+      if (!this.exigirToken('sincronizar os feeds')) return;
       try {
-        const res = await fetch(`${this.backendUrl}/api/sync/live`, { method: 'POST' });
+        const res = await this.enviarEscrita('/api/sync/live', {});
+        if (!res) return;
         if (res.ok) {
           const result = await res.json();
           if (result.pautas && result.pautas.length > 0) {
@@ -3742,8 +3810,14 @@ class Sport5App {
       pauta.workflowStatus = 'AGUARDANDO_APROVACAO';
       this.showToast("Aprovação editorial revogada para reanálise.");
     } else {
+      if (this.isOnline && !this.exigirToken('aprovar pauta')) return;
       pauta.workflowStatus = 'APROVADA';
       this.showToast("✅ Pauta APROVADA pelo Editor-Chefe para produção!");
+      if (this.isOnline) {
+        this.enviarEscrita('/api/pautas/aprovar', { id: pauta.id })
+          .then(res => { if (res && res.ok) this.showToast('✅ Aprovação registrada no servidor.'); })
+          .catch(() => this.showToast('⚠️ Aprovação local; servidor não confirmou.'));
+      }
     }
 
     this.renderCentralRedacao();
@@ -3754,6 +3828,7 @@ class Sport5App {
   rejeitarPauta(pautaId) {
     const pauta = this.pautas.find(p => p.id === pautaId);
     if (!pauta) return;
+    if (this.isOnline && !this.exigirToken('rejeitar pauta')) return;
 
     pauta.statusVerificacao = 'REJECTED';
     pauta.workflowStatus = 'REJEITADA';
@@ -3763,6 +3838,11 @@ class Sport5App {
     this.renderPautasRadar();
     this.loadPautaData(this.activePauta);
     this.showToast("🔴 Pauta rejeitada e bloqueada para produção!");
+    if (this.isOnline) {
+      this.enviarEscrita('/api/pautas/rejeitar', { id: pauta.id })
+        .then(res => { if (res && res.ok) this.showToast('✅ Rejeição registrada no servidor.'); })
+        .catch(() => this.showToast('⚠️ Rejeição local; servidor não confirmou.'));
+    }
   }
 
   tentarAvancarParaRoteiro() {

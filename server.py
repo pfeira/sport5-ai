@@ -18,8 +18,22 @@ import http.server
 import socketserver
 import re
 import gzip
+import hmac
 
 PORT = int(os.environ.get("PORT", 8080))
+
+# Token do editor-chefe: defina SPORT5_TOKEN no ambiente (painel do Render).
+# Sem token configurado, toda escrita é recusada (fail-closed).
+SPORT5_TOKEN = os.environ.get("SPORT5_TOKEN", "").strip()
+
+# Origens autorizadas no CORS (separadas por vírgula em SPORT5_ALLOWED_ORIGINS).
+ALLOWED_ORIGINS = {
+    o.strip() for o in os.environ.get(
+        "SPORT5_ALLOWED_ORIGINS",
+        "https://pfeira.github.io,http://localhost:8080,http://127.0.0.1:8080,"
+        "http://localhost:8000,http://127.0.0.1:8000",
+    ).split(",") if o.strip()
+}
 DB_FILE = "database.json"
 CORRECOES_FILE = "correcoes.json"
 auto_sync_interval_seconds = 300  # 5 minutos
@@ -480,10 +494,33 @@ def background_auto_sync():
 
 class Sport5APIHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
-        self.send_header('Access-Control-Allow-Origin', '*')
+        origin = self.headers.get('Origin', '')
+        if origin in ALLOWED_ORIGINS:
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-Sport5-Token')
         super().end_headers()
+
+    def escrita_autorizada(self, data=None):
+        """Escrita só com o token do editor-chefe. Sem SPORT5_TOKEN no
+        servidor, recusa tudo (fail-closed)."""
+        if not SPORT5_TOKEN:
+            return False
+        fornecido = self.headers.get('X-Sport5-Token', '')
+        if not fornecido and isinstance(data, dict):
+            fornecido = str(data.get('token', ''))
+        return bool(fornecido) and hmac.compare_digest(fornecido, SPORT5_TOKEN)
+
+    def recusar_escrita(self):
+        if not SPORT5_TOKEN:
+            msg = ("Escrita recusada: SPORT5_TOKEN não configurado no servidor. "
+                   "Defina a variável de ambiente SPORT5_TOKEN (painel do Render) "
+                   "e informe o mesmo token na interface.")
+        else:
+            msg = ("Escrita recusada: token do editor-chefe ausente ou inválido. "
+                   "Informe o token na tela de conexão da interface.")
+        self.send_json({"status": "error", "message": msg}, 401)
 
     def do_OPTIONS(self):
         self.send_response(200)
@@ -544,6 +581,9 @@ class Sport5APIHandler(http.server.SimpleHTTPRequestHandler):
                 data = json.loads(post_body.decode('utf-8'))
             except Exception:
                 data = {}
+            if not self.escrita_autorizada(data):
+                self.recusar_escrita()
+                return
             self.handle_api_post(path, data)
         else:
             self.send_error(404, "Not Found")
@@ -562,6 +602,10 @@ class Sport5APIHandler(http.server.SimpleHTTPRequestHandler):
         db = load_db()
 
         if path == "/api/sync/live":
+            # GET de sincronização também escreve no banco: exige o token.
+            if not self.escrita_autorizada():
+                self.recusar_escrita()
+                return
             with sync_lock:
                 res = sincronizar_com_banco(DB_FILE)
                 last_sync_time = datetime.now().strftime("%d/%m/%Y %H:%M")
@@ -584,6 +628,8 @@ class Sport5APIHandler(http.server.SimpleHTTPRequestHandler):
                 "last_sync": last_sync_time,
                 "auto_sync_interval_min": 5,
                 "motor_scraping": "ACTIVE",
+                "escrita_protegida_por_token": True,
+                "token_configurado": bool(SPORT5_TOKEN),
                 "message": "Servidor SPORT 5 AI operando e pronto para raspagem ao vivo da internet."
             })
 
