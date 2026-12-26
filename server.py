@@ -583,15 +583,13 @@ class Sport5APIHandler(http.server.SimpleHTTPRequestHandler):
         else:
             if path in ["/", "", "/index.html", "/sport5_ai.html"]:
                 try:
-                    db = load_db()
                     html_file = "sport5_ai.html" if os.path.exists("sport5_ai.html") else "index.html"
                     with open(html_file, "r", encoding="utf-8") as f:
                         content = f.read()
-
-                    # Injetar dinamicamente as pautas mais recentes em INITIAL_PAUTAS
-                    pattern = r'const INITIAL_PAUTAS\s*=\s*\[.*?\];\s*(?=\s*(?:class Sport5App|const|let|var|function))'
-                    replacement = 'const INITIAL_PAUTAS = ' + json.dumps(db, ensure_ascii=False) + ';'
-                    content = re.sub(pattern, replacement, content, flags=re.DOTALL)
+                    # NÃO injetar as pautas no HTML: a interface busca /api/pautas.
+                    # A injeção via re.sub interpretava os escapes do JSON (\n dos
+                    # textos virava quebra real dentro das strings) e quebrava o
+                    # script principal inteiro, prendendo a tela em "Carregando…".
 
                     content_bytes = content.encode("utf-8")
                     self.send_response(200)

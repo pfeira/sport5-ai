@@ -2610,6 +2610,13 @@ function timestampPauta(p){
 function ordenarPorRecencia(lista){
   return [...lista].sort((a,b)=>(timestampPauta(b)-timestampPauta(a))||((b.scoreEditorial||0)-(a.scoreEditorial||0)));
 }
+async function fetchComTimeout(url, opcoes = {}, timeoutMs = 12000){
+  const ctrl = ('AbortController' in window) ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, { ...opcoes, cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+  } finally { if (timer) clearTimeout(timer); }
+}
 class Sport5App {
   constructor() {
     this.pautas = ordenarPorRecencia(INITIAL_PAUTAS);
@@ -2645,20 +2652,66 @@ class Sport5App {
   }
 
   init() {
-    // Conexão primeiro: erro de renderização nunca pode prender o indicador
-    // em "Verificando conexão…" nem esconder o campo de token.
+    // Conexão e pautas em paralelo, com timeout: erro de renderização nunca
+    // pode prender o indicador nem a barra ativa em "Carregando…".
+    // A pauta embutida (out/2026) NÃO é exibida como ativa: a barra só sai
+    // do placeholder com pauta real da API/base, ou com aviso honesto.
     this.verificarStatusBackend();
+    if (!window.location.hostname.endsWith('.github.io')) {
+      this.carregarPautasDoServidor();
+    }
     const passos = [
       () => this.renderCentralRedacao(),
       () => this.renderTop10List(),
       () => this.renderPautasRadar(),
-      () => this.loadPautaData(this.activePauta),
       () => this.renderHistoricoTable(),
       () => this.renderCorrecoesTable(),
       () => this.updateDashboardMetrics(),
     ];
     passos.forEach(passo => { try { passo(); } catch (e) { console.error('[SPORT5] render:', e); } });
     this.iniciarAutoRefresh();
+    // Vigia anti-travamento: se em 15s a barra seguir em "Carregando",
+    // mostra aviso honesto e tenta de novo (nunca fica presa).
+    setTimeout(() => {
+      const t = document.getElementById('activePautaTitle');
+      if (t && /Carregando a notícia/.test(t.textContent)) {
+        this.avisarFalhaPautas('As pautas demoraram mais que o esperado.');
+        this.carregarPautasDoServidor();
+      }
+    }, 15000);
+  }
+
+  avisarFalhaPautas(motivo) {
+    const t = document.getElementById('activePautaTitle');
+    const df = document.getElementById('activePautaDataFonte');
+    if (t && /Carregando a notícia/.test(t.textContent)) {
+      t.textContent = '⚠️ Não foi possível carregar as pautas agora';
+    }
+    if (df) {
+      df.textContent = motivo + ' Tentando novamente automaticamente — ou recarregue a página (Ctrl+Shift+R).';
+      df.style.color = '#fca5a5';
+    }
+  }
+
+  renderBarraPautaAtiva(pauta) {
+    if (!pauta) return;
+    const titulo = document.getElementById('activePautaTitle');
+    if (titulo) titulo.textContent = pauta.title || 'Pauta sem título';
+    const df = document.getElementById('activePautaDataFonte');
+    if (df) {
+      const idadeH = (Date.now() - timestampPauta(pauta)) / 3600000;
+      const quando = pauta.dataPublicado || pauta.date || 'data não informada pelo feed';
+      df.textContent = idadeH > 48
+        ? `⚠️ ATENÇÃO: notícia mais recente disponível é de ${quando} (${pauta.source || 'fonte não informada'}). Feeds sem novidade — não é notícia de hoje.`
+        : `🗞️ Publicado: ${quando} • Fonte: ${pauta.source || 'não informada'}`;
+      df.style.color = idadeH > 48 ? '#fca5a5' : '#6ee7b7';
+    }
+    const sport = document.getElementById('activePautaSport');
+    if (sport) { sport.textContent = pauta.sport || 'ESPORTE'; sport.className = `badge ${this.getSportBadgeClass(pauta.sport)}`; }
+    const ed = document.getElementById('activePautaEditorialBadge');
+    if (ed) ed.textContent = `Editorial: ${pauta.scoreEditorial != null ? pauta.scoreEditorial : '—'}/100`;
+    const rel = document.getElementById('activePautaReliabilityBadge');
+    if (rel) rel.textContent = `Confiabilidade: ${pauta.scoreConfiabilidade != null ? pauta.scoreConfiabilidade : '—'}/100`;
   }
 
   // --- FILTERS & CONTROLS ---
@@ -2743,14 +2796,13 @@ class Sport5App {
       return;
     }
     try {
-      const res = await fetch(`${this.backendUrl}/api/status`, { method: 'GET' });
+      const res = await fetchComTimeout(`${this.backendUrl}/api/status`, { method: 'GET' }, 10000);
       if (res.ok) {
         const data = await res.json();
         this.isOnline = true;
         this.atualizarIndicadorConexao(true, data);
         
-        // Carregar pautas mais recentes do banco central do servidor
-        this.carregarPautasDoServidor();
+        // Pautas já são buscadas no init, em paralelo ao status.
       } else {
         this.isOnline = false;
         this.atualizarIndicadorConexao(false);
@@ -2758,6 +2810,7 @@ class Sport5App {
     } catch (err) {
       this.isOnline = false;
       this.atualizarIndicadorConexao(false);
+      this.avisarFalhaPautas('O servidor não respondeu à verificação de conexão.');
     }
   }
 
@@ -2889,30 +2942,41 @@ class Sport5App {
   }
 
   async carregarPautasDoServidor(silencioso = false) {
+    if (this._carregandoPautas) return;
+    this._carregandoPautas = true;
     try {
-      const res = await fetch(`${this.backendUrl}/api/pautas`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.pautas && data.pautas.length > 0) {
-          const oldCount = this.pautas.length;
-          this.pautas = ordenarPorRecencia(data.pautas);
-          // Destaque é sempre a notícia mais recente: pauta antiga nunca segura a tela.
-          const maisRecente = this.pautas[0];
-          const atual = this.activePauta && this.pautas.find(p => p.id === this.activePauta.id);
-          this.activePauta = (!atual || timestampPauta(maisRecente) > timestampPauta(atual)) ? maisRecente : atual;
-          try { this.loadPautaData(this.activePauta); } catch(e){ console.error('[SPORT5] pauta ativa:', e); }
-          [() => this.renderCentralRedacao(), () => this.renderTop10List(),
-           () => this.renderPautasRadar(), () => this.renderHistoricoTable(),
-           () => this.updateDashboardMetrics()]
-            .forEach(f => { try { f(); } catch(e){ console.error('[SPORT5] render:', e); } });
-
-          if (silencioso && data.pautas.length > oldCount) {
-            this.showToast();
-          }
-        }
-      }
+      const res = await fetchComTimeout(`${this.backendUrl}/api/pautas`, { method: 'GET' }, 20000);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      const lista = Array.isArray(data) ? data : data.pautas;
+      if (!Array.isArray(lista) || lista.length === 0) throw new Error('API sem pautas');
+      const oldCount = this.pautas.length;
+      this.pautas = ordenarPorRecencia(lista.filter(p => p && p.title));
+      if (this.pautas.length === 0) throw new Error('API sem pautas válidas');
+      this.isOnline = true;
+      // Destaque é sempre a notícia mais recente: pauta antiga nunca segura a tela.
+      const maisRecente = this.pautas[0];
+      const atual = this.activePauta && this.pautas.find(p => p.id === this.activePauta.id);
+      const tituloAtual = (document.getElementById('activePautaTitle') || {}).textContent || '';
+      const placeholder = /Carregando a notícia|Não foi possível carregar/.test(tituloAtual);
+      this.activePauta = (placeholder || !atual || timestampPauta(maisRecente) > timestampPauta(atual)) ? maisRecente : atual;
+      // Barra ativa primeiro e isolada: mesmo se outro render quebrar,
+      // o placeholder sai da tela com título, data e fonte reais.
+      try { this.renderBarraPautaAtiva(this.activePauta); } catch(e){ console.error('[SPORT5] barra ativa:', e); }
+      try { this.loadPautaData(this.activePauta); } catch(e){ console.error('[SPORT5] pauta ativa:', e); }
+      [() => this.renderCentralRedacao(), () => this.renderTop10List(),
+       () => this.renderPautasRadar(), () => this.renderHistoricoTable(),
+       () => this.updateDashboardMetrics()]
+        .forEach(f => { try { f(); } catch(e){ console.error('[SPORT5] render:', e); } });
+      if (silencioso && lista.length > oldCount) this.showToast();
     } catch (e) {
-      console.log("[SPORT 5] Servidor em espera, usando base local.");
+      console.error('[SPORT5] pautas:', e);
+      if (!silencioso) this.avisarFalhaPautas('Falha ao buscar as pautas no servidor (' + (e && e.name === 'AbortError' ? 'tempo esgotado' : (e && e.message) || 'erro de rede') + ').');
+      // Nova tentativa automática, sem prender a tela.
+      clearTimeout(this._retryPautas);
+      this._retryPautas = setTimeout(() => this.carregarPautasDoServidor(true), 10000);
+    } finally {
+      this._carregandoPautas = false;
     }
   }
 
@@ -3301,6 +3365,26 @@ class Sport5App {
   }
 
   loadPautaData(pauta) {
+    if (!pauta) return;
+    // Barra ativa antes de tudo, isolada dos demais renders.
+    try { this.renderBarraPautaAtiva(pauta); } catch(e){ console.error('[SPORT5] barra ativa:', e); }
+    const secoes = [
+      () => this._loadPautaBreaking(pauta),
+      () => this._loadPautaPesquisa(pauta),
+      () => this.renderPesquisa10Dimensoes(pauta),
+      () => this.renderRoteiroTimeline(pauta),
+      () => this.renderRoteiroFactCheck(pauta),
+      () => this.renderTitulos(pauta),
+      () => this.renderYoutubeMeta(pauta),
+      () => this.renderShorts(pauta),
+      () => this.renderThumbnailStudio(pauta),
+      () => this.renderStoryboard(pauta),
+      () => this.renderQAChecks(pauta),
+    ];
+    secoes.forEach(f => { try { f(); } catch(e){ console.error('[SPORT5] seção pauta:', e); } });
+  }
+
+  _loadPautaBreaking(pauta) {
     // 0. Breaking News card update
     const bTitle = document.getElementById('breakingNewsTitle');
     const bTimestamp = document.getElementById('breakingTimestamp');
@@ -3321,22 +3405,9 @@ class Sport5App {
     if (bConfirmado) bConfirmado.textContent = (pauta.research && (pauta.research || {}).confirmados && (pauta.research || {}).confirmados[0]) ? (pauta.research || {}).confirmados[0] : 'Fatos checados e validados nas fontes oficiais.';
     if (bPendente) bPendente.textContent = (pauta.research && (pauta.research || {}).aConfirmar && (pauta.research || {}).aConfirmar[0]) ? (pauta.research || {}).aConfirmar[0] : 'Aguardando encerramento da rodada e súmula oficial.';
 
-    // 1. Active pauta bar
-    document.getElementById('activePautaTitle').textContent = pauta.title;
-    const df = document.getElementById('activePautaDataFonte');
-    if (df) {
-      const idadeH = (Date.now() - timestampPauta(pauta)) / 3600000;
-      const quando = pauta.dataPublicado || pauta.date || 'data não informada pelo feed';
-      df.textContent = idadeH > 48
-        ? `⚠️ ATENÇÃO: notícia mais recente disponível é de ${quando} (${pauta.source || 'fonte não informada'}). Feeds sem novidade — não é notícia de hoje.`
-        : `🗞️ Publicado: ${quando} • Fonte: ${pauta.source || 'não informada'}`;
-      df.style.color = idadeH > 48 ? '#fca5a5' : '#6ee7b7';
-    }
-    document.getElementById('activePautaSport').textContent = pauta.sport;
-    document.getElementById('activePautaSport').className = `badge ${this.getSportBadgeClass(pauta.sport)}`;
-    document.getElementById('activePautaEditorialBadge').textContent = `Editorial: ${pauta.scoreEditorial}/100`;
-    document.getElementById('activePautaReliabilityBadge').textContent = `Confiabilidade: ${pauta.scoreConfiabilidade}/100`;
+  }
 
+  _loadPautaPesquisa(pauta) {
     // 2. View 2: Pesquisa Aprofundada
     document.getElementById('pesquisaPautaScore').textContent = `Editorial: ${pauta.scoreEditorial}/100`;
     document.getElementById('pesquisaPautaReliability').textContent = `Confiabilidade: ${pauta.scoreConfiabilidade}/100`;
@@ -3354,28 +3425,6 @@ class Sport5App {
     document.getElementById('pesquisaProximos').textContent = (pauta.research || {}).proximos || 'Próxima rodada do calendário oficial';
     document.getElementById('pesquisaFontes').textContent = (pauta.research || {}).fontes || pauta.source;
 
-    // Render 10 Dimensions of Deep Research
-    this.renderPesquisa10Dimensoes(pauta);
-
-    // 3. View 3: Roteiro
-    this.renderRoteiroTimeline(pauta);
-    this.renderRoteiroFactCheck(pauta);
-
-    // 4. View 4: Títulos & YouTube
-    this.renderTitulos(pauta);
-    this.renderYoutubeMeta(pauta);
-
-    // 5. View 5: Shorts 3x
-    this.renderShorts(pauta);
-
-    // 6. View 6: Thumbnail Studio
-    this.renderThumbnailStudio(pauta);
-
-    // 7. View 7: Storyboard
-    this.renderStoryboard(pauta);
-
-    // 8. View 8: QA Checks
-    this.renderQAChecks(pauta);
   }
 
   // --- 10 DIMENSÕES DA PESQUISA PROFUNDA ---
@@ -3425,7 +3474,7 @@ class Sport5App {
     const container = document.getElementById('roteiroTimelineContainer');
     container.innerHTML = '';
 
-    const rot = pauta.roteiro;
+    const rot = pauta.roteiro || {};
     const blocks = [
       { title: "HOOK / ABERTURA", tempo: "0:00 - 0:15 (15s)", text: rot.hook || rot.abertura, obj: "Prender a atenção imediatamente e explicar a importância do acontecimento." },
       { title: "O QUE ACONTECEU", tempo: "0:15 - 1:00 (45s)", text: rot.aconteceu, obj: "Explicar objetivamente o acontecimento, placares e atletas envolvidos." },
@@ -3579,9 +3628,9 @@ class Sport5App {
       }
     });
 
-    const thumb = this.activePauta.thumbnail;
+    const thumb = this.activePauta.thumbnail || {};
     if (!thumb) return;
-    const v = thumb[versionKey] || thumb.versaoA;
+    const v = thumb[versionKey] || thumb.versaoA || {};
 
     document.getElementById('thumbSportBadge').textContent = this.activePauta.sport;
     document.getElementById('thumbMainText').textContent = thumb.textoCurto || "HISTÓRICO!";
@@ -4522,6 +4571,75 @@ else app.init();
   }
   window.verificarConexaoSport5 = verificar;
 
+  // Guarda da barra ativa: independente do app principal. Se o script
+  // principal quebrar, esta guarda busca as pautas e tira a tela do
+  // "Carregando…" com título, data e fonte reais — ou avisa a falha.
+  var guardaPautaId = null;
+  function tsPauta(p) {
+    if (p && p.publicadoEm) { var t = Date.parse(p.publicadoEm); if (!isNaN(t)) return t; }
+    var v = String((p && (p.dataPublicado || p.date || p.dataAconteceu)) || '');
+    var m = v.match(/(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2}))?/);
+    return m ? new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0)).getTime() : 0;
+  }
+  function preencherBarra(p) {
+    var titulo = el('activePautaTitle'), df = el('activePautaDataFonte');
+    if (!titulo || !p || !p.title) return false;
+    var atual = titulo.textContent || '';
+    var placeholder = /Carregando a notícia|Não foi possível carregar/.test(atual);
+    if (!placeholder && guardaPautaId !== p.id && guardaPautaId !== null) return true;
+    if (!placeholder && guardaPautaId === null && atual !== p.title) return true; // app principal já preencheu
+    titulo.textContent = p.title;
+    guardaPautaId = p.id || p.title;
+    if (df) {
+      var idadeH = (Date.now() - tsPauta(p)) / 3600000;
+      var quando = p.dataPublicado || p.date || 'data não informada pelo feed';
+      df.textContent = idadeH > 48
+        ? '⚠️ ATENÇÃO: notícia mais recente disponível é de ' + quando + ' (' + (p.source || 'fonte não informada') + '). Feeds sem novidade — não é notícia de hoje.'
+        : '🗞️ Publicado: ' + quando + ' • Fonte: ' + (p.source || 'não informada');
+      df.style.color = idadeH > 48 ? '#fca5a5' : '#6ee7b7';
+    }
+    var sport = el('activePautaSport');
+    if (sport && p.sport) sport.textContent = p.sport;
+    var ed = el('activePautaEditorialBadge');
+    if (ed) ed.textContent = 'Editorial: ' + (p.scoreEditorial != null ? p.scoreEditorial : '—') + '/100';
+    var rel = el('activePautaReliabilityBadge');
+    if (rel) rel.textContent = 'Confiabilidade: ' + (p.scoreConfiabilidade != null ? p.scoreConfiabilidade : '—') + '/100';
+    return true;
+  }
+  function avisarGuarda(motivo) {
+    var titulo = el('activePautaTitle'), df = el('activePautaDataFonte');
+    if (titulo && /Carregando a notícia/.test(titulo.textContent)) {
+      titulo.textContent = '⚠️ Não foi possível carregar as pautas agora';
+    }
+    if (df && /Carregando|Buscando pautas/.test((titulo ? titulo.textContent : '') + df.textContent)) {
+      df.textContent = motivo + ' Tentando novamente automaticamente — ou recarregue a página (Ctrl+Shift+R).';
+      df.style.color = '#fca5a5';
+    }
+  }
+  function buscarPautasGuarda(tentativa) {
+    var estatico = window.location.hostname.endsWith('.github.io');
+    var url = estatico ? 'database.json' : '/api/pautas';
+    var ctrl = ('AbortController' in window) ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 20000) : null;
+    fetch(url, { method: 'GET', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
+      .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+      .then(function (data) {
+        if (timer) clearTimeout(timer);
+        var lista = Array.isArray(data) ? data : data.pautas;
+        if (!Array.isArray(lista) || !lista.length) throw new Error('sem pautas');
+        lista = lista.filter(function (p) { return p && p.title; })
+                     .sort(function (a, b) { return tsPauta(b) - tsPauta(a); });
+        if (!lista.length) throw new Error('sem pautas válidas');
+        preencherBarra(lista[0]);
+      })
+      .catch(function (e) {
+        if (timer) clearTimeout(timer);
+        if (tentativa >= 2) avisarGuarda('Falha ao buscar as pautas (' + ((e && e.message) || 'erro de rede') + ').');
+        setTimeout(function () { buscarPautasGuarda(tentativa + 1); }, tentativa < 2 ? 4000 : 15000);
+      });
+  }
+  window.sport5BuscarPautasGuarda = function () { buscarPautasGuarda(0); };
+
   function ligar() {
     var ind = el('backendConnectionIndicator');
     if (ind) ind.addEventListener('click', abrirModal);
@@ -4538,6 +4656,15 @@ else app.init();
     });
     verificar();
     setInterval(verificar, 60000);
+    buscarPautasGuarda(0);
+    // Vigia: nunca deixar "Carregando…" preso sem aviso nem nova tentativa.
+    setTimeout(function () {
+      var t = el('activePautaTitle');
+      if (t && /Carregando a notícia/.test(t.textContent)) {
+        avisarGuarda('As pautas demoraram mais que o esperado.');
+        buscarPautasGuarda(0);
+      }
+    }, 15000);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ligar);
   else ligar();
