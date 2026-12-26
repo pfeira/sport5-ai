@@ -1236,11 +1236,12 @@ footer { background: var(--bg-surface); border-top: 1px solid var(--border-color
         </button>
       </div>
 
-      <div id="backendConnectionIndicator" style="font-size: 0.78rem; display: flex; align-items: center; gap: 0.45rem; cursor: pointer; padding: 4px 8px; border-radius: 4px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.08);" onclick="app.abrirModalConexao()" title="Clique para detalhes de conexão online e motor de scraping">
+      <div id="backendConnectionIndicator" style="font-size: 0.78rem; display: flex; align-items: center; gap: 0.45rem; cursor: pointer; padding: 4px 8px; border-radius: 4px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.08);" onclick="abrirModalConexaoSport5()" title="Clique para abrir conexão e o campo do Token do Editor-Chefe">
         <span class="radar-pulse-dot" id="connPulseDot"></span>
         <span id="connStatusText" style="color:#6ee7b7; font-weight:800;">⚪ Verificando conexão…</span>
         <span style="color:var(--text-muted);" id="connSubText">• Auto-Sync 15m</span>
       </div>
+      <button id="btnTokenEditorChefe" type="button" onclick="abrirModalConexaoSport5()" style="font-size:0.8rem; font-weight:800; cursor:pointer; padding:6px 12px; border-radius:6px; background:#14532d; color:#bbf7d0; border:1px solid #22c55e;" title="Abrir o campo do Token do Editor-Chefe">🔑 Token do Editor-Chefe</button>
     </div>
   </div>
 
@@ -2291,7 +2292,7 @@ footer { background: var(--bg-surface); border-top: 1px solid var(--border-color
             <div style="font-size:0.75rem; color:var(--text-muted);">Status da Comunicação com o Servidor Python & Raspagem da Web</div>
           </div>
         </div>
-        <button class="modal-close" onclick="app.fecharModalConexao()">&times;</button>
+        <button class="modal-close" onclick="fecharModalConexaoSport5()">&times;</button>
       </div>
 
       <div style="display:flex; flex-direction:column; gap:1rem;">
@@ -2306,7 +2307,7 @@ footer { background: var(--bg-surface); border-top: 1px solid var(--border-color
               Varredura automática em segundo plano ativa a cada 15 minutos.
             </div>
           </div>
-          <button class="btn btn-sm btn-outline" onclick="app.testarConexaoBackend()">
+          <button class="btn btn-sm btn-outline" onclick="verificarConexaoSport5()">
             <span>🔄</span> Testar Conexão
           </button>
         </div>
@@ -2327,14 +2328,14 @@ footer { background: var(--bg-surface); border-top: 1px solid var(--border-color
         </div>
 
         <!-- TOKEN DO EDITOR-CHEFE -->
-        <div style="background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; padding: 0.85rem;">
-          <div style="font-size: 0.8rem; font-weight: 800; color: #fff; margin-bottom: 0.4rem;">
+        <div style="background: rgba(20,83,45,0.35); border: 2px solid #22c55e; border-radius: 8px; padding: 0.85rem;">
+          <div style="font-size: 0.9rem; font-weight: 800; color: #bbf7d0; margin-bottom: 0.4rem;">
             🔑 Token do Editor-Chefe (obrigatório para aprovar, rejeitar e sincronizar):
           </div>
           <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
             <input type="password" id="sport5TokenInput" placeholder="Cole o token SPORT5_TOKEN" autocomplete="off"
               style="flex:1; min-width:220px; padding:0.5rem; border-radius:6px; border:1px solid rgba(255,255,255,0.15); background:rgba(0,0,0,0.4); color:#fff;">
-            <button class="btn btn-sm btn-success" onclick="app.salvarTokenEditor()">Salvar token</button>
+            <button class="btn btn-sm btn-success" id="btnSalvarTokenEditor" type="button">Salvar token</button>
           </div>
           <div id="sport5TokenStatus" style="font-size:0.75rem; color:#cbd5e1; margin-top:0.4rem;">
             O token fica guardado só neste navegador e é enviado ao servidor nas ações de escrita.
@@ -2346,7 +2347,7 @@ footer { background: var(--bg-surface); border-top: 1px solid var(--border-color
           <button class="btn btn-sm btn-danger" onclick="app.sincronizarFeedsAoVivo(); app.fecharModalConexao();">
             <span>🔴</span> Forçar Raspagem Agora
           </button>
-          <button class="btn btn-sm btn-outline" onclick="app.fecharModalConexao()">Fechar</button>
+          <button class="btn btn-sm btn-outline" onclick="fecharModalConexaoSport5()">Fechar</button>
         </div>
       </div>
     </div>
@@ -2633,14 +2634,19 @@ class Sport5App {
   }
 
   init() {
-    this.renderCentralRedacao();
-    this.renderTop10List();
-    this.renderPautasRadar();
-    this.loadPautaData(this.activePauta);
-    this.renderHistoricoTable();
-    this.renderCorrecoesTable();
-    this.updateDashboardMetrics();
+    // Conexão primeiro: erro de renderização nunca pode prender o indicador
+    // em "Verificando conexão…" nem esconder o campo de token.
     this.verificarStatusBackend();
+    const passos = [
+      () => this.renderCentralRedacao(),
+      () => this.renderTop10List(),
+      () => this.renderPautasRadar(),
+      () => this.loadPautaData(this.activePauta),
+      () => this.renderHistoricoTable(),
+      () => this.renderCorrecoesTable(),
+      () => this.updateDashboardMetrics(),
+    ];
+    passos.forEach(passo => { try { passo(); } catch (e) { console.error('[SPORT5] render:', e); } });
     this.iniciarAutoRefresh();
   }
 
@@ -2829,7 +2835,9 @@ class Sport5App {
 
   abrirModalConexao() {
     const m = document.getElementById('modalConexao');
-    if (m) m.classList.add('active');
+    if (m) { m.classList.add('active'); m.style.display = 'flex'; }
+    const inputToken = document.getElementById('sport5TokenInput');
+    if (inputToken) { inputToken.scrollIntoView({ block: 'center' }); setTimeout(() => inputToken.focus(), 50); }
     const status = document.getElementById('sport5TokenStatus');
     if (status && this.getTokenEditor()) {
       status.textContent = '✅ Token já salvo neste navegador. Cole um novo para substituir.';
@@ -2838,7 +2846,7 @@ class Sport5App {
 
   fecharModalConexao() {
     const m = document.getElementById('modalConexao');
-    if (m) m.classList.remove('active');
+    if (m) { m.classList.remove('active'); m.style.display = ''; }
   }
 
 
@@ -3063,7 +3071,7 @@ class Sport5App {
       if (this.currentSourceFilter === "OFICIAIS") {
         filtered = filtered.filter(p => p.verifiedType === "OFICIAL");
       } else {
-        filtered = filtered.filter(p => p.source.toUpperCase().includes(this.currentSourceFilter));
+        filtered = filtered.filter(p => (p.source || '').toUpperCase().includes(this.currentSourceFilter));
       }
     }
 
@@ -3133,11 +3141,11 @@ class Sport5App {
       if (pauta.editorialIntelligence) {
         edIntelHtml = `
           <div class="ed-intel-box">
-            <div>💡 <strong>Por que essa pauta importa?</strong> ${pauta.editorialIntelligence.porQueImporta}</div>
+            <div>💡 <strong>Por que essa pauta importa?</strong> ${(pauta.editorialIntelligence || {}).porQueImporta}</div>
             <div style="display:flex; gap:0.75rem; flex-wrap:wrap; font-size:0.72rem; color:var(--text-muted); margin-top:2px;">
-              <span>🎯 <strong>Ângulo:</strong> ${pauta.editorialIntelligence.angulo}</span>
-              <span>📈 <strong>Retenção Est.:</strong> ${pauta.editorialIntelligence.potencialRetencao}</span>
-              <span>👁️ <strong>Potencial Clique:</strong> ${pauta.editorialIntelligence.potencialClique}</span>
+              <span>🎯 <strong>Ângulo:</strong> ${(pauta.editorialIntelligence || {}).angulo}</span>
+              <span>📈 <strong>Retenção Est.:</strong> ${(pauta.editorialIntelligence || {}).potencialRetencao}</span>
+              <span>👁️ <strong>Potencial Clique:</strong> ${(pauta.editorialIntelligence || {}).potencialClique}</span>
             </div>
           </div>
         `;
@@ -3190,12 +3198,12 @@ class Sport5App {
           ` : ''}
 
           <div class="pauta-scores-breakdown">
-            <span class="score-chip">Relevância: <strong>${pauta.scoreEditorialBreakdown.relevancia}/25</strong></span>
-            <span class="score-chip">Audiência: <strong>${pauta.scoreEditorialBreakdown.audiencia}/25</strong></span>
-            <span class="score-chip">Novidade: <strong>${pauta.scoreEditorialBreakdown.novidade}/20</strong></span>
-            <span class="score-chip">Análise: <strong>${pauta.scoreEditorialBreakdown.analise}/15</strong></span>
-            <span class="score-chip">Dados: <strong>${pauta.scoreEditorialBreakdown.dados}/10</strong></span>
-            <span class="score-chip">Visual: <strong>${pauta.scoreEditorialBreakdown.visual}/5</strong></span>
+            <span class="score-chip">Relevância: <strong>${(pauta.scoreEditorialBreakdown || {}).relevancia}/25</strong></span>
+            <span class="score-chip">Audiência: <strong>${(pauta.scoreEditorialBreakdown || {}).audiencia}/25</strong></span>
+            <span class="score-chip">Novidade: <strong>${(pauta.scoreEditorialBreakdown || {}).novidade}/20</strong></span>
+            <span class="score-chip">Análise: <strong>${(pauta.scoreEditorialBreakdown || {}).analise}/15</strong></span>
+            <span class="score-chip">Dados: <strong>${(pauta.scoreEditorialBreakdown || {}).dados}/10</strong></span>
+            <span class="score-chip">Visual: <strong>${(pauta.scoreEditorialBreakdown || {}).visual}/5</strong></span>
           </div>
         </div>
 
@@ -3276,7 +3284,7 @@ class Sport5App {
 
     this.activePauta = pauta;
     this.loadPautaData(pauta);
-    this.showToast(`Pauta ativa: ${escapeHtml(pauta.athlete)} — ${escapeHtml(pauta.title.substring(0, 40))}...`);
+    this.showToast(`Pauta ativa: ${escapeHtml(pauta.athlete)} — ${escapeHtml((pauta.title || '').substring(0, 40))}...`);
   }
 
   selecionarEGerarVideo(pautaId) {
@@ -3307,8 +3315,8 @@ class Sport5App {
     }
     if (bOQue) bOQue.textContent = (pauta.pesquisaProfunda10 && pauta.pesquisaProfunda10.oQueAconteceu && pauta.pesquisaProfunda10.oQueAconteceu.texto) ? pauta.pesquisaProfunda10.oQueAconteceu.texto : (pauta.stats || pauta.title);
     if (bFonte) bFonte.textContent = pauta.source || (pauta.auditoriaFontes && pauta.auditoriaFontes[0] && pauta.auditoriaFontes[0].nome) || 'Apuração Oficial SPORT 5';
-    if (bConfirmado) bConfirmado.textContent = (pauta.research && pauta.research.confirmados && pauta.research.confirmados[0]) ? pauta.research.confirmados[0] : 'Fatos checados e validados nas fontes oficiais.';
-    if (bPendente) bPendente.textContent = (pauta.research && pauta.research.aConfirmar && pauta.research.aConfirmar[0]) ? pauta.research.aConfirmar[0] : 'Aguardando encerramento da rodada e súmula oficial.';
+    if (bConfirmado) bConfirmado.textContent = (pauta.research && (pauta.research || {}).confirmados && (pauta.research || {}).confirmados[0]) ? (pauta.research || {}).confirmados[0] : 'Fatos checados e validados nas fontes oficiais.';
+    if (bPendente) bPendente.textContent = (pauta.research && (pauta.research || {}).aConfirmar && (pauta.research || {}).aConfirmar[0]) ? (pauta.research || {}).aConfirmar[0] : 'Aguardando encerramento da rodada e súmula oficial.';
 
     // 1. Active pauta bar
     document.getElementById('activePautaTitle').textContent = pauta.title;
@@ -3322,17 +3330,17 @@ class Sport5App {
     document.getElementById('pesquisaPautaReliability').textContent = `Confiabilidade: ${pauta.scoreConfiabilidade}/100`;
 
     const listConf = document.getElementById('listConfirmados');
-    listConf.innerHTML = (pauta.research.confirmados || []).map(item => `<li><span>•</span><div>${item}</div></li>`).join('');
+    listConf.innerHTML = ((pauta.research || {}).confirmados || []).map(item => `<li><span>•</span><div>${item}</div></li>`).join('');
 
     const listAConf = document.getElementById('listAConfirmar');
-    listAConf.innerHTML = (pauta.research.aConfirmar || []).map(item => `<li><span>•</span><div>${item}</div></li>`).join('');
+    listAConf.innerHTML = ((pauta.research || {}).aConfirmar || []).map(item => `<li><span>•</span><div>${item}</div></li>`).join('');
 
     const listAnal = document.getElementById('listAnalises');
-    listAnal.innerHTML = (pauta.research.analises || []).map(item => `<li><span>•</span><div>${item}</div></li>`).join('');
+    listAnal.innerHTML = ((pauta.research || {}).analises || []).map(item => `<li><span>•</span><div>${item}</div></li>`).join('');
 
-    document.getElementById('pesquisaStats').textContent = pauta.research.stats || pauta.stats;
-    document.getElementById('pesquisaProximos').textContent = pauta.research.proximos || 'Próxima rodada do calendário oficial';
-    document.getElementById('pesquisaFontes').textContent = pauta.research.fontes || pauta.source;
+    document.getElementById('pesquisaStats').textContent = (pauta.research || {}).stats || pauta.stats;
+    document.getElementById('pesquisaProximos').textContent = (pauta.research || {}).proximos || 'Próxima rodada do calendário oficial';
+    document.getElementById('pesquisaFontes').textContent = (pauta.research || {}).fontes || pauta.source;
 
     // Render 10 Dimensions of Deep Research
     this.renderPesquisa10Dimensoes(pauta);
@@ -3617,7 +3625,7 @@ class Sport5App {
   renderYoutubeMeta(pauta) {
     const yt = pauta.youtube || {};
     if (document.getElementById('ytDescTitle')) document.getElementById('ytDescTitle').textContent = yt.titulo || pauta.title;
-    if (document.getElementById('ytDescSummary')) document.getElementById('ytDescSummary').textContent = pauta.research.confirmados ? pauta.research.confirmados[0] : '';
+    if (document.getElementById('ytDescSummary')) document.getElementById('ytDescSummary').textContent = (pauta.research || {}).confirmados ? (pauta.research || {}).confirmados[0] : '';
     if (document.getElementById('ytDescSource')) document.getElementById('ytDescSource').textContent = pauta.source;
     if (document.getElementById('ytDescTags')) document.getElementById('ytDescTags').textContent = (yt.tags || []).join(', ');
   }
@@ -4441,6 +4449,88 @@ const app = new Sport5App();
 window.onload = () => {
   app.init();
 };
+</script>
+
+<script>
+// SPORT 5 AI — guarda de conexão/token (independente do app principal).
+// Se qualquer renderização do app quebrar, o indicador e o campo de token
+// continuam funcionando: este script não depende da classe Sport5App.
+(function () {
+  function el(id) { return document.getElementById(id); }
+  function abrirModal() {
+    var m = el('modalConexao');
+    if (!m) return;
+    m.classList.add('active');
+    m.style.display = 'flex';
+    var input = el('sport5TokenInput');
+    var status = el('sport5TokenStatus');
+    var salvo = '';
+    try { salvo = localStorage.getItem('sport5_token') || ''; } catch (e) {}
+    if (status && salvo) status.textContent = '✅ Token já salvo neste navegador. Cole um novo para substituir.';
+    if (input) { input.scrollIntoView({ block: 'center' }); setTimeout(function () { input.focus(); }, 50); }
+  }
+  function fecharModal() {
+    var m = el('modalConexao');
+    if (!m) return;
+    m.classList.remove('active');
+    m.style.display = '';
+  }
+  window.abrirModalConexaoSport5 = abrirModal;
+  window.fecharModalConexaoSport5 = fecharModal;
+
+  function atualizar(online, info) {
+    var text = el('connStatusText'), sub = el('connSubText'), dot = el('connPulseDot');
+    var desc = el('modalStatusDesc'), detail = el('modalStatusDetail');
+    if (online) {
+      if (text) { text.textContent = '🟢 ONLINE: Backend Conectado'; text.style.color = '#6ee7b7'; }
+      if (sub) sub.textContent = '• Auto-Sync 15m Ativo';
+      if (dot) dot.style.background = '#10b981';
+      if (desc) { desc.textContent = '🟢 Servidor Python Ativo & Raspando Feeds ao Vivo'; desc.style.color = 'var(--accent-green)'; }
+      if (detail && info) detail.textContent = 'Última sincronização: ' + (info.last_sync || '—') + ' • Total de pautas: ' + (info.total_pautas != null ? info.total_pautas : '—') + ' • Motor de raspagem: ' + (info.motor_scraping || 'Ativo');
+    } else if (window.location.hostname.endsWith('.github.io')) {
+      if (text) { text.textContent = '🟡 MODO ESTÁTICO (GitHub Pages)'; text.style.color = '#fde047'; }
+      if (sub) sub.textContent = '• Sem backend: pautas da base publicada';
+      if (dot) dot.style.background = '#eab308';
+    } else {
+      if (text) { text.textContent = '🔴 OFFLINE: Backend não respondeu'; text.style.color = '#fca5a5'; }
+      if (sub) sub.textContent = '• Clique para detalhes e token';
+      if (dot) dot.style.background = '#ef4444';
+      if (desc) { desc.textContent = '🔴 Servidor não respondeu agora'; desc.style.color = '#fca5a5'; }
+      if (detail) detail.textContent = 'O plano gratuito do Render pode estar acordando. Aguarde alguns segundos e clique em Testar Conexão.';
+    }
+  }
+
+  function verificar() {
+    if (window.location.hostname.endsWith('.github.io')) { atualizar(false); return; }
+    var ctrl = ('AbortController' in window) ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 10000) : null;
+    fetch('/api/status', { method: 'GET', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
+      .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+      .then(function (data) { if (timer) clearTimeout(timer); atualizar(true, data); })
+      .catch(function () { if (timer) clearTimeout(timer); atualizar(false); });
+  }
+  window.verificarConexaoSport5 = verificar;
+
+  function ligar() {
+    var ind = el('backendConnectionIndicator');
+    if (ind) ind.addEventListener('click', abrirModal);
+    var btn = el('btnTokenEditorChefe');
+    if (btn) btn.addEventListener('click', abrirModal);
+    var salvar = el('btnSalvarTokenEditor');
+    if (salvar) salvar.addEventListener('click', function () {
+      var input = el('sport5TokenInput'), status = el('sport5TokenStatus');
+      var valor = input ? input.value.trim() : '';
+      if (!valor) { if (status) status.textContent = '⚠️ Cole o token antes de salvar.'; return; }
+      try { localStorage.setItem('sport5_token', valor); } catch (e) {}
+      if (input) input.value = '';
+      if (status) status.textContent = '✅ Token salvo neste navegador. Aprovação e sincronização liberadas.';
+    });
+    verificar();
+    setInterval(verificar, 60000);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ligar);
+  else ligar();
+})();
 </script>
 </body>
 </html>
