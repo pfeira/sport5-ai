@@ -440,7 +440,7 @@ def sincronizar_com_banco(db_path=DB_FILE):
     if pautas_adicionadas:
         limite = (datetime.now(timezone.utc) - timedelta(days=7)).timestamp()
         recentes = [p for p in pautas_existentes if timestamp_pauta(p) >= limite]
-        pautas_finais = ordenar_por_recencia(pautas_adicionadas + recentes)[:60]
+        pautas_finais = [p for p in ordenar_por_recencia(pautas_adicionadas + recentes) if timestamp_pauta(p) >= limite][:60] or ordenar_por_recencia(pautas_adicionadas + recentes)[:60]
         save_db(pautas_finais)
         last_sync_time = f"{hoje_str} {hora_str}"
         print(f"[LIVE ENGINE] {len(pautas_adicionadas)} novas pautas adicionadas ao banco de dados!")
