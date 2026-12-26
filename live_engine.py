@@ -10,7 +10,8 @@ import xml.etree.ElementTree as ET
 import json
 import re
 import os
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
 from bs4 import BeautifulSoup
 
 RSS_FEEDS = [
@@ -148,9 +149,56 @@ def buscar_noticias_rss():
     print(f"[LIVE ENGINE] Total de notícias ao vivo raspadas: {len(noticias_coletadas)}")
     return noticias_coletadas
 
+
+def parse_data_publicacao(raw):
+    """Data REAL de publicação do feed (pubDate). Sem data válida, None — nunca inventar 'hoje'."""
+    if not raw:
+        return None
+    try:
+        dt = parsedate_to_datetime(str(raw).strip())
+        if dt is not None:
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+    except Exception:
+        pass
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(str(raw).strip(), fmt).replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+    return None
+
+def timestamp_pauta(p):
+    """Epoch da publicação real; pautas antigas sem publicadoEm usam a data registrada."""
+    iso = p.get("publicadoEm")
+    if iso:
+        try:
+            return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+        except Exception:
+            pass
+    for campo in ("dataPublicado", "date", "dataAconteceu"):
+        v = str(p.get(campo) or "").strip()
+        for fmt in ("%d/%m/%Y %H:%M", "%d/%m/%Y"):
+            try:
+                return datetime.strptime(v, fmt).replace(tzinfo=timezone.utc).timestamp()
+            except Exception:
+                continue
+    return 0
+
+def ordenar_por_recencia(pautas):
+    return sorted(pautas, key=lambda p: (timestamp_pauta(p), p.get("scoreEditorial", 0)), reverse=True)
+
 def enriquecer_pauta(raw_noticia, index=1):
-    hoje_str = datetime.now().strftime("%d/%m/%Y")
-    hora_str = datetime.now().strftime("%H:%M")
+    agora = datetime.now(timezone.utc)
+    hoje_str = agora.strftime("%d/%m/%Y")
+    hora_str = agora.strftime("%H:%M")
+    pub_dt = parse_data_publicacao(raw_noticia.get("data_pub"))
+    # Frescor honesto: data da notícia é a do feed; sem pubDate, marca coleta, não publicação.
+    data_pub_str = pub_dt.astimezone(timezone(timedelta(hours=-3))).strftime("%d/%m/%Y %H:%M") if pub_dt else f"{hoje_str} {hora_str} (coleta; feed sem data)"
+    publicado_em = pub_dt.isoformat() if pub_dt else agora.isoformat()
+    idade_h = (agora - pub_dt).total_seconds() / 3600 if pub_dt else 0
+    recency = "ULTIMAS_HORAS" if idade_h <= 24 else ("ULTIMOS_DIAS" if idade_h <= 24 * 7 else "ARQUIVO")
     
     pid = f"live-{int(datetime.now().timestamp())}-{index}"
     titulo = raw_noticia["titulo"]
@@ -168,11 +216,12 @@ def enriquecer_pauta(raw_noticia, index=1):
         "title": titulo,
         "championship": f"Cobertura Oficial {esporte}",
         "athlete": atleta,
-        "date": hoje_str,
-        "dataAconteceu": hoje_str,
-        "dataPublicado": hoje_str,
+        "date": data_pub_str,
+        "dataAconteceu": data_pub_str,
+        "dataPublicado": data_pub_str,
+        "publicadoEm": publicado_em,
         "dataAtualizado": f"{hoje_str} {hora_str}",
-        "recency": "ULTIMAS_HORAS",
+        "recency": recency,
         "location": "Apurado em tempo real",
         "source": fonte,
         "sourceUrl": link or "https://sport5.ai/live",

@@ -1288,12 +1288,13 @@ footer { background: var(--bg-surface); border-top: 1px solid var(--border-color
     <div class="active-pauta-bar" id="activePautaBar">
       <div class="active-pauta-info">
         <h4>Pauta Ativa em Produção na Redação</h4>
-        <p id="activePautaTitle">Carlos Alcaraz atropela em Xangai por 2 a 0 e garante vaga nas oitavas do Masters 1000</p>
+        <p id="activePautaTitle">Carregando a notícia mais recente dos feeds…</p>
+        <p id="activePautaDataFonte" style="font-size:0.78rem;color:#fde047;font-weight:700;margin-top:0.25rem;">Buscando pautas ao vivo — se nada recente chegar, esta tela avisa em vez de mostrar notícia velha como atual.</p>
       </div>
       <div style="display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap;">
         <span class="badge badge-tenisdemesa" id="activePautaSport">Tênis de Mesa</span>
-        <span class="badge" style="background:var(--primary); color:#000; font-weight:800;" id="activePautaEditorialBadge">Editorial: 98/100</span>
-        <span class="badge" style="background:var(--accent-green); color:#000; font-weight:900;" id="activePautaReliabilityBadge">Confiabilidade: 96/100</span>
+        <span class="badge" style="background:var(--primary); color:#000; font-weight:800;" id="activePautaEditorialBadge">Editorial: —</span>
+        <span class="badge" style="background:var(--accent-green); color:#000; font-weight:900;" id="activePautaReliabilityBadge">Confiabilidade: —</span>
         <button class="btn btn-sm btn-info" onclick="app.openAuditModalForActive()">
           <span>🔍</span> Ver Auditoria
         </button>
@@ -2599,9 +2600,19 @@ const INITIAL_PAUTAS = [{"id": "s5-20261010-01", "sport": "FUTEBOL", "title": "B
 
 function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function safeUrl(v){try{const u=new URL(String(v||''),window.location.href);return ['http:','https:'].includes(u.protocol)?u.href:'#';}catch(e){return '#';}}
+function timestampPauta(p){
+  if(p && p.publicadoEm){ const t=Date.parse(p.publicadoEm); if(!isNaN(t)) return t; }
+  const v=String((p&&(p.dataPublicado||p.date||p.dataAconteceu))||'');
+  const m=v.match(/(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2}))?/);
+  if(m) return new Date(+m[3],+m[2]-1,+m[1],+(m[4]||0),+(m[5]||0)).getTime();
+  return 0;
+}
+function ordenarPorRecencia(lista){
+  return [...lista].sort((a,b)=>(timestampPauta(b)-timestampPauta(a))||((b.scoreEditorial||0)-(a.scoreEditorial||0)));
+}
 class Sport5App {
   constructor() {
-    this.pautas = INITIAL_PAUTAS;
+    this.pautas = ordenarPorRecencia(INITIAL_PAUTAS);
     this.activePauta = this.pautas[0];
     this.activeAuditPauta = this.pautas[0];
     this.currentSportFilter = "TODOS";
@@ -2867,8 +2878,8 @@ class Sport5App {
       const data = await res.json();
       const pautas = Array.isArray(data) ? data : data.pautas;
       if (Array.isArray(pautas) && pautas.length) {
-        this.pautas = pautas;
-        this.activePauta = pautas[0];
+        this.pautas = ordenarPorRecencia(pautas);
+        this.activePauta = this.pautas[0];
         this.renderCentralRedacao(); this.renderTop10List(); this.renderPautasRadar();
         this.renderHistoricoTable(); this.loadPautaData(this.activePauta); this.updateDashboardMetrics();
         return true;
@@ -2884,19 +2895,16 @@ class Sport5App {
         const data = await res.json();
         if (data.pautas && data.pautas.length > 0) {
           const oldCount = this.pautas.length;
-          this.pautas = data.pautas;
-          this.renderCentralRedacao();
-          this.renderTop10List();
-          this.renderPautasRadar();
-          this.renderHistoricoTable();
-          
-          if (data.pautas.length > oldCount || !this.activePauta) {
-            this.activePauta = this.pautas[0];
-          } else {
-            const stillExists = this.pautas.find(p => p.id === this.activePauta.id);
-            this.activePauta = stillExists || this.pautas[0];
-          }
-          this.loadPautaData(this.activePauta);
+          this.pautas = ordenarPorRecencia(data.pautas);
+          // Destaque é sempre a notícia mais recente: pauta antiga nunca segura a tela.
+          const maisRecente = this.pautas[0];
+          const atual = this.activePauta && this.pautas.find(p => p.id === this.activePauta.id);
+          this.activePauta = (!atual || timestampPauta(maisRecente) > timestampPauta(atual)) ? maisRecente : atual;
+          try { this.loadPautaData(this.activePauta); } catch(e){ console.error('[SPORT5] pauta ativa:', e); }
+          [() => this.renderCentralRedacao(), () => this.renderTop10List(),
+           () => this.renderPautasRadar(), () => this.renderHistoricoTable(),
+           () => this.updateDashboardMetrics()]
+            .forEach(f => { try { f(); } catch(e){ console.error('[SPORT5] render:', e); } });
 
           if (silencioso && data.pautas.length > oldCount) {
             this.showToast();
@@ -2918,7 +2926,7 @@ class Sport5App {
         if (res.ok) {
           const result = await res.json();
           if (result.pautas && result.pautas.length > 0) {
-            this.pautas = result.pautas;
+            this.pautas = ordenarPorRecencia(result.pautas);
             this.activePauta = this.pautas[0];
             this.renderCentralRedacao();
             this.renderTop10List();
@@ -2987,11 +2995,7 @@ class Sport5App {
 
     // Filter strictly VERIFIED or PARTIAL; never REJECTED
     const validPautas = this.pautas.filter(p => p.statusVerificacao === 'VERIFIED' || p.statusVerificacao === 'PARTIAL');
-    validPautas.sort((a, b) => {
-      if (a.recency === 'ULTIMAS_HORAS' && b.recency !== 'ULTIMAS_HORAS') return -1;
-      if (b.recency === 'ULTIMAS_HORAS' && a.recency !== 'ULTIMAS_HORAS') return 1;
-      return b.scoreEditorial - a.scoreEditorial;
-    });
+    validPautas.sort((a, b) => (timestampPauta(b) - timestampPauta(a)) || (b.scoreEditorial - a.scoreEditorial));
     const top10 = validPautas.slice(0, 10);
 
     top10.forEach((p, idx) => {
@@ -3076,11 +3080,10 @@ class Sport5App {
     }
 
     // Sorting
-    if (this.currentSortOrder === "EDITORIAL") {
-      filtered.sort((a, b) => b.scoreEditorial - a.scoreEditorial);
-    } else {
-      filtered.sort((a, b) => b.scoreConfiabilidade - a.scoreConfiabilidade);
-    }
+    // Recência real primeiro: notícia velha com score alto não lidera a lista.
+    filtered.sort((a, b) => (timestampPauta(b) - timestampPauta(a)) ||
+      ((this.currentSortOrder === "EDITORIAL" ? b.scoreEditorial - a.scoreEditorial
+                                               : b.scoreConfiabilidade - a.scoreConfiabilidade)));
 
     document.getElementById('radarTotalCount').textContent = filtered.length;
     const verifiedCount = this.pautas.filter(p => p.statusVerificacao === 'VERIFIED').length;
@@ -3320,6 +3323,15 @@ class Sport5App {
 
     // 1. Active pauta bar
     document.getElementById('activePautaTitle').textContent = pauta.title;
+    const df = document.getElementById('activePautaDataFonte');
+    if (df) {
+      const idadeH = (Date.now() - timestampPauta(pauta)) / 3600000;
+      const quando = pauta.dataPublicado || pauta.date || 'data não informada pelo feed';
+      df.textContent = idadeH > 48
+        ? `⚠️ ATENÇÃO: notícia mais recente disponível é de ${quando} (${pauta.source || 'fonte não informada'}). Feeds sem novidade — não é notícia de hoje.`
+        : `🗞️ Publicado: ${quando} • Fonte: ${pauta.source || 'não informada'}`;
+      df.style.color = idadeH > 48 ? '#fca5a5' : '#6ee7b7';
+    }
     document.getElementById('activePautaSport').textContent = pauta.sport;
     document.getElementById('activePautaSport').className = `badge ${this.getSportBadgeClass(pauta.sport)}`;
     document.getElementById('activePautaEditorialBadge').textContent = `Editorial: ${pauta.scoreEditorial}/100`;
@@ -4446,9 +4458,8 @@ class Sport5App {
 }
 
 const app = new Sport5App();
-window.onload = () => {
-  app.init();
-};
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => app.init());
+else app.init();
 </script>
 
 <script>
