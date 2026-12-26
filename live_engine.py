@@ -431,7 +431,8 @@ def sincronizar_com_banco(db_path):
         titulos_existentes.add(t_clean)
         
     if pautas_adicionadas:
-        pautas_finais = pautas_adicionadas + pautas_existentes
+        limite = (datetime.now(timezone.utc) - timedelta(days=7)).timestamp()
+        pautas_finais = [x for x in ordenar_por_recencia(pautas_adicionadas + pautas_existentes) if timestamp_pauta(x) >= limite][:60] or ordenar_por_recencia(pautas_adicionadas + pautas_existentes)[:60]
         with open(db_path, "w", encoding="utf-8") as f:
             json.dump(pautas_finais, f, indent=2, ensure_ascii=False)
         print(f"[LIVE ENGINE] {len(pautas_adicionadas)} novas pautas adicionadas ao banco de dados!")
